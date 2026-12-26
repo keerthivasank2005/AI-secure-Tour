@@ -1,7 +1,9 @@
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from typing import Dict, Any, List
 from datetime import datetime, timezone
 import random
+
+from app.core.security import get_current_user, normalize_role
 
 from app.models.schemas import (
     GroupCreateRequest,
@@ -16,22 +18,26 @@ router = APIRouter(prefix="/group", tags=["Group Travel Safety Mesh"])
 
 
 @router.post("/create", response_model=GroupSessionResponse)
-async def create_group_mesh(payload: GroupCreateRequest):
+async def create_group_mesh(
+    payload: GroupCreateRequest,
+    current_user: Dict[str, Any] = Depends(get_current_user),
+):
+    leader_id = current_user["sub"]
     join_code = f"TOUR-{random.randint(1000, 9999)}"
     
     group_data = {
-        "id": len(db.group_sessions) + 1,
+        "id": db.next_id("group"),
         "group_name": payload.group_name,
         "join_code": join_code,
-        "leader_id": payload.leader_id,
+        "leader_id": leader_id,
         "max_radius_meters": payload.max_radius_meters,
         "is_active": True,
         "members": [
             {
-                "user_id": payload.leader_id,
+                "user_id": leader_id,
                 "user_name": payload.leader_name,
-                "latitude": 13.0600,
-                "longitude": 80.2500,
+                "latitude": payload.latitude if payload.latitude is not None else 13.0600,
+                "longitude": payload.longitude if payload.longitude is not None else 80.2500,
                 "distance_from_leader": 0.0,
                 "is_drifted": False,
                 "safety_level": "SAFE",
@@ -40,7 +46,7 @@ async def create_group_mesh(payload: GroupCreateRequest):
         ]
     }
     
-    db.group_sessions[join_code] = group_data
+    db.map_set("group_sessions", join_code, group_data)
 
     return GroupSessionResponse(
         id=group_data["id"],
@@ -55,12 +61,16 @@ async def create_group_mesh(payload: GroupCreateRequest):
 
 
 @router.post("/join", response_model=GroupSessionResponse)
-async def join_group_mesh(payload: GroupJoinRequest):
+async def join_group_mesh(
+    payload: GroupJoinRequest,
+    current_user: Dict[str, Any] = Depends(get_current_user),
+):
+    user_id = current_user["sub"]
     join_code = payload.join_code.strip().upper()
-    if join_code not in db.group_sessions:
+    group = db.map_get("group_sessions", join_code)
+    if group is None:
         raise HTTPException(status_code=404, detail=f"Group with code '{join_code}' not found")
 
-    group = db.group_sessions[join_code]
     leader = group["members"][0]
     
     dist_meters = haversine_distance_meters(
@@ -71,12 +81,12 @@ async def join_group_mesh(payload: GroupJoinRequest):
 
     member_idx = -1
     for i, m in enumerate(group["members"]):
-        if m["user_id"] == payload.user_id:
+        if m["user_id"] == user_id:
             member_idx = i
             break
 
     member_data = {
-        "user_id": payload.user_id,
+        "user_id": user_id,
         "user_name": payload.user_name,
         "latitude": payload.latitude,
         "longitude": payload.longitude,
@@ -93,6 +103,8 @@ async def join_group_mesh(payload: GroupJoinRequest):
 
     drift_count = sum(1 for m in group["members"] if m["is_drifted"])
 
+    db.map_set("group_sessions", join_code, group)
+
     return GroupSessionResponse(
         id=group["id"],
         group_name=group["group_name"],
@@ -106,12 +118,18 @@ async def join_group_mesh(payload: GroupJoinRequest):
 
 
 @router.get("/{join_code}", response_model=GroupSessionResponse)
-async def get_group_status(join_code: str):
+async def get_group_status(
+    join_code: str,
+    current_user: Dict[str, Any] = Depends(get_current_user),
+):
     code = join_code.strip().upper()
-    if code not in db.group_sessions:
+    group = db.map_get("group_sessions", code)
+    if group is None:
         raise HTTPException(status_code=404, detail="Group session not found")
+    member_ids = {m["user_id"] for m in group.get("members", [])}
+    if current_user["sub"] not in member_ids and normalize_role(current_user.get("role")) not in {"OPERATOR", "ADMIN"}:
+        raise HTTPException(status_code=403, detail="Not a member of this group.")
     
-    group = db.group_sessions[code]
     drift_count = sum(1 for m in group["members"] if m["is_drifted"])
 
     return GroupSessionResponse(

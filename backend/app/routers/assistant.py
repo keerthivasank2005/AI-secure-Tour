@@ -1,5 +1,6 @@
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 from typing import Dict, Any, List
+from app.core.security import get_current_user
 from app.models.schemas import AssistantChatRequest, AssistantChatResponse
 
 router = APIRouter(prefix="/assistant", tags=["Multilingual AI Emergency Assistant"])
@@ -57,7 +58,10 @@ MULTILINGUAL_KNOWLEDGE_BASE = {
 
 
 @router.post("/chat", response_model=AssistantChatResponse)
-async def chat_with_assistant(payload: AssistantChatRequest):
+async def chat_with_assistant(
+    payload: AssistantChatRequest,
+    _current_user: Dict[str, Any] = Depends(get_current_user),
+):
     msg_lower = payload.message.lower()
     lang = payload.language if payload.language in MULTILINGUAL_KNOWLEDGE_BASE else "en"
     kb = MULTILINGUAL_KNOWLEDGE_BASE[lang]

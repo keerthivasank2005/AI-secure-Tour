@@ -1,58 +1,82 @@
 from datetime import datetime, timedelta, timezone
-from typing import Optional, Dict, Any
-from jose import jwt, JWTError
+from typing import Any, Dict, Iterable, Optional
+
+from fastapi import Depends, HTTPException, status
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from jose import JWTError, jwt
 from passlib.context import CryptContext
-from fastapi import HTTPException, status, Depends
-from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
+
 from app.core.config import settings
+
+VALID_ROLES = {"TOURIST", "OPERATOR", "ADMIN"}
 
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 security_bearer = HTTPBearer(auto_error=False)
 
 
+def normalize_role(role: Optional[str]) -> str:
+    value = (role or "TOURIST").strip().upper()
+    return value if value in VALID_ROLES else "TOURIST"
+
+
+def _require_jwt_secret() -> str:
+    if not settings.JWT_SECRET or len(settings.JWT_SECRET) < 16:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Server authentication secret is not configured.",
+        )
+    return settings.JWT_SECRET
+
+
 def verify_password(plain_password: str, hashed_password: str) -> bool:
-    if hashed_password.startswith("$plain$"):
-        return plain_password == hashed_password.replace("$plain$", "")
+    if not hashed_password or hashed_password.startswith("$plain$"):
+        # Fail closed: plaintext password fallback is strictly forbidden.
+        return False
     try:
         return pwd_context.verify(plain_password, hashed_password)
     except Exception:
-        return plain_password == hashed_password
+        return False
 
 
 def get_password_hash(password: str) -> str:
-    try:
-        return pwd_context.hash(password)
-    except Exception:
-        return f"$plain${password}"
+    return pwd_context.hash(password)
 
 
-def create_access_token(data: dict, expires_delta: Optional[timedelta] = None) -> str:
+def create_access_token(data: Dict[str, Any], expires_delta: Optional[timedelta] = None) -> str:
+    secret = _require_jwt_secret()
     to_encode = data.copy()
-    if expires_delta:
-        expire = datetime.now(timezone.utc) + expires_delta
-    else:
-        expire = datetime.now(timezone.utc) + timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)
+    if "role" in to_encode:
+        to_encode["role"] = normalize_role(to_encode["role"])
+    expire = datetime.now(timezone.utc) + (
+        expires_delta or timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)
+    )
     to_encode.update({"exp": expire})
-    encoded_jwt = jwt.encode(to_encode, settings.JWT_SECRET, algorithm=settings.JWT_ALGORITHM)
-    return encoded_jwt
+    return jwt.encode(to_encode, secret, algorithm=settings.JWT_ALGORITHM)
 
 
 def decode_access_token(token: str) -> Optional[Dict[str, Any]]:
+    if not settings.JWT_SECRET:
+        return None
     try:
         payload = jwt.decode(token, settings.JWT_SECRET, algorithms=[settings.JWT_ALGORITHM])
-        return payload
     except JWTError:
         return None
-
-
-async def get_current_user_optional(credentials: Optional[HTTPAuthorizationCredentials] = Depends(security_bearer)) -> Optional[Dict[str, Any]]:
-    if not credentials:
-        return None
-    payload = decode_access_token(credentials.credentials)
+    if "role" in payload:
+        payload["role"] = normalize_role(payload.get("role"))
     return payload
 
 
-async def get_current_user(credentials: Optional[HTTPAuthorizationCredentials] = Depends(security_bearer)) -> Dict[str, Any]:
+async def get_current_user_optional(
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(security_bearer),
+) -> Optional[Dict[str, Any]]:
+    if not credentials:
+        return None
+    return decode_access_token(credentials.credentials)
+
+
+async def get_current_user(
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(security_bearer),
+) -> Dict[str, Any]:
     if not credentials:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -60,22 +84,40 @@ async def get_current_user(credentials: Optional[HTTPAuthorizationCredentials] =
             headers={"WWW-Authenticate": "Bearer"},
         )
     payload = decode_access_token(credentials.credentials)
-    if payload is None:
+    if payload is None or not payload.get("sub"):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid or expired authentication token",
             headers={"WWW-Authenticate": "Bearer"},
         )
+    payload["role"] = normalize_role(payload.get("role"))
     return payload
 
 
-def require_role(allowed_roles: list[str]):
-    async def role_checker(user: Dict[str, Any] = Depends(get_current_user)):
-        user_role = user.get("role", "tourist")
-        if user_role not in allowed_roles:
+def require_role(allowed_roles: Iterable[str]):
+    allowed = {normalize_role(r) for r in allowed_roles}
+
+    async def role_checker(user: Dict[str, Any] = Depends(get_current_user)) -> Dict[str, Any]:
+        user_role = normalize_role(user.get("role"))
+        if user_role not in allowed:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
-                detail=f"Operation not permitted for role '{user_role}'. Requires one of: {allowed_roles}",
+                detail="Operation not permitted for this role.",
             )
         return user
+
     return role_checker
+
+
+def ensure_owner_or_role(
+    user: Dict[str, Any],
+    owner_id: str,
+    allowed_roles: Iterable[str] = ("OPERATOR", "ADMIN"),
+) -> None:
+    user_role = normalize_role(user.get("role"))
+    allowed = {normalize_role(r) for r in allowed_roles}
+    if user.get("sub") != owner_id and user_role not in allowed:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You do not have permission to access this resource.",
+        )

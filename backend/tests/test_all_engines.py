@@ -4,7 +4,13 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")
 
 import pytest
 from fastapi.testclient import TestClient
+from app.core.security import create_access_token
 from app.main import app
+
+
+def _auth_headers(user_id: str, role: str = "TOURIST") -> dict[str, str]:
+    token = create_access_token({"sub": user_id, "email": f"{user_id}@example.com", "role": role})
+    return {"Authorization": f"Bearer {token}"}
 from app.ai_engine.features import FeatureExtractor, haversine_distance_meters
 from app.ai_engine.isolation_forest import anomaly_detector
 from app.ai_engine.xgb_model import risk_model
@@ -76,7 +82,7 @@ def test_security_risk_and_honeytoken():
     trap_res = client.get("/security/internal-debug-keys")
     assert trap_res.status_code == 200
     
-    soc_res = client.get("/security/status")
+    soc_res = client.get("/security/status", headers=_auth_headers("operator-1", "OPERATOR"))
     assert soc_res.status_code == 200
     assert soc_res.json()["honeytoken_hits_count"] >= 1
 
@@ -115,8 +121,10 @@ def test_sos_workflow_and_consent():
             "share_last_known_route": True
         }
     }
-    sos_res = client.post("/emergency/sos", json=sos_payload)
-    assert sos_res.status_code == 200
+    tourist_headers = _auth_headers("tourist-keerthi-01", "TOURIST")
+    operator_headers = _auth_headers("operator-01", "OPERATOR")
+    sos_res = client.post("/emergency/sos", json=sos_payload, headers=tourist_headers)
+    assert sos_res.status_code == 201
     data = sos_res.json()
     assert data["status"] == "NEW"
     assert data["emergency_trust_score"] > 0
@@ -127,13 +135,33 @@ def test_sos_workflow_and_consent():
         "status": "RESPONDING",
         "operator_id": "Rajesh Kumar",
         "operator_notes": "Unit dispatched."
-    })
+    }, headers=operator_headers)
     assert patch_res.status_code == 200
     assert patch_res.json()["status"] == "RESPONDING"
 
+    approximate_res = client.post("/emergency/sos", json={
+        "tourist_id": "tourist-approximate-location",
+        "emergency_type": "personal_safety",
+        "latitude": 13.0754,
+        "longitude": 80.2654,
+        "consent": {
+            "share_exact_location": False,
+            "share_medical_info": False,
+            "share_last_known_route": True,
+            "share_device_telemetry": False
+        }
+    }, headers=_auth_headers("tourist-approximate-location", "TOURIST"))
+    assert approximate_res.status_code == 201
+    approximate = approximate_res.json()
+    assert approximate["latitude"] == round(13.0754, 2)
+    assert approximate["longitude"] == round(80.2654, 2)
+
 
 def test_silent_companion_mode_privacy():
-    comp_res = client.get("/companion/status/tourist-keerthi-01")
+    comp_res = client.get(
+        "/companion/status/tourist-keerthi-01",
+        headers=_auth_headers("tourist-keerthi-01", "TOURIST"),
+    )
     assert comp_res.status_code == 200
     comp_data = comp_res.json()
     assert comp_data["safety_level"] in ["SAFE", "WARNING", "CRITICAL"]
@@ -146,9 +174,12 @@ def test_group_travel_mesh_drift_detection():
         "group_name": "Test Travellers",
         "leader_id": "leader-01",
         "leader_name": "Leader One",
-        "max_radius_meters": 100.0
-    })
+        "max_radius_meters": 100.0,
+        "latitude": 13.0600,
+        "longitude": 80.2500
+    }, headers=_auth_headers("leader-01", "TOURIST"))
     assert create_res.status_code == 200
+    assert create_res.json()["members"][0]["latitude"] == 13.0600
     join_code = create_res.json()["join_code"]
 
     join_res = client.post("/group/join", json={
@@ -157,7 +188,7 @@ def test_group_travel_mesh_drift_detection():
         "user_name": "Far Member",
         "latitude": 13.0700,
         "longitude": 80.2500
-    })
+    }, headers=_auth_headers("member-far", "TOURIST"))
     assert join_res.status_code == 200
     assert join_res.json()["drift_alert_count"] >= 1
     assert join_res.json()["members"][1]["is_drifted"] is True
@@ -165,12 +196,13 @@ def test_group_travel_mesh_drift_detection():
 
 def test_multilingual_assistant_all_languages():
     languages = ["en", "ta", "hi", "te", "ml", "kn"]
+    headers = _auth_headers("tourist-01", "TOURIST")
     for lang in languages:
         chat_res = client.post("/assistant/chat", json={
             "user_id": "tourist-01",
             "message": "I am in danger, help me!",
             "language": lang
-        })
+        }, headers=headers)
         assert chat_res.status_code == 200
         assert chat_res.json()["escalate_to_sos"] is True
         assert len(chat_res.json()["reply"]) > 0
@@ -185,10 +217,17 @@ def test_post_incident_debrief():
         "ai_risk_accuracy_rating": "ACCURATE",
         "safety_recommendations_helpful": True
     }
-    d_res = client.post("/debrief/submit", json=debrief_payload)
+    d_res = client.post(
+        "/debrief/submit",
+        json=debrief_payload,
+        headers=_auth_headers("tourist-keerthi-01", "TOURIST"),
+    )
     assert d_res.status_code == 200
     d_id = d_res.json()["id"]
 
-    appr_res = client.patch(f"/debrief/{d_id}/approve-training")
+    appr_res = client.patch(
+        f"/debrief/{d_id}/approve-training",
+        headers=_auth_headers("admin-01", "ADMIN"),
+    )
     assert appr_res.status_code == 200
     assert appr_res.json()["approved_for_training"] is True

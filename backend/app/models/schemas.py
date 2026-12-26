@@ -8,7 +8,7 @@ class UserRegister(BaseModel):
     password: str
     full_name: str
     phone: Optional[str] = None
-    role: str = "tourist"
+    role: str = "TOURIST"
     preferred_language: str = "en"
 
 
@@ -129,15 +129,16 @@ class ConsentData(BaseModel):
 
 
 class SOSRequest(BaseModel):
-    tourist_id: str
+    tourist_id: Optional[str] = None
     tourist_name: Optional[str] = "Tourist"
-    emergency_type: str
+    emergency_type: Optional[str] = "unspecified"
     latitude: float
     longitude: float
     speed: Optional[float] = 0.0
-    device_fingerprint: Optional[str] = "device-prod-01"
+    device_fingerprint: Optional[str] = None
     notes: Optional[str] = None
     consent: Optional[ConsentData] = None
+    idempotency_key: Optional[str] = None
 
 
 class EmergencyResponse(BaseModel):
@@ -148,11 +149,12 @@ class EmergencyResponse(BaseModel):
     latitude: float
     longitude: float
     status: str
-    safety_risk: float
-    security_risk: float
-    emergency_trust_score: float
-    trust_level: str
-    shap_factors: List[SHAPFactor]
+    safety_risk: Optional[float] = None
+    security_risk: Optional[float] = None
+    emergency_trust_score: Optional[float] = None
+    trust_level: str = "PENDING"
+    shap_factors: List[SHAPFactor] = Field(default_factory=list)
+    idempotency_key: Optional[str] = None
     assigned_operator: Optional[str] = None
     operator_notes: Optional[str] = None
     created_at: datetime
@@ -170,6 +172,8 @@ class GroupCreateRequest(BaseModel):
     leader_id: str
     leader_name: str
     max_radius_meters: float = 150.0
+    latitude: Optional[float] = None
+    longitude: Optional[float] = None
 
 
 class GroupJoinRequest(BaseModel):

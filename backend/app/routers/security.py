@@ -1,7 +1,8 @@
-from fastapi import APIRouter, Request, HTTPException
+from fastapi import APIRouter, Depends, Request, HTTPException
 from typing import Dict, Any, List
 from datetime import datetime, timezone
 
+from app.core.security import require_role
 from app.security_engine.honeytoken import honeytoken_manager
 from app.security_engine.security_risk import security_risk_engine
 from app.security_engine.abuse_detector import abuse_detector
@@ -42,12 +43,18 @@ async def honeytoken_debug_keys(request: Request):
 
 
 @router.get("/status")
-async def get_security_status(request: Request):
+async def get_security_status(
+    request: Request,
+    _user: Dict[str, Any] = Depends(require_role(["OPERATOR", "ADMIN"])),
+):
     client_ip = request.client.host if request.client else "127.0.0.1"
     req_rate = abuse_detector.record_request(client_ip)
-    failed_logins = len([e for e in db.security_events if e.get("event_type") == "FAILED_LOGIN_ATTEMPT"])
-    honeytoken_hits = len(db.honeytoken_hits)
-    gps_anomalies_count = len(db.gps_anomalies)
+    security_events = db.records("security_events")
+    honeytoken_records = db.records("honeytoken_hits")
+    gps_anomalies = db.records("gps_anomalies")
+    failed_logins = len([e for e in security_events if e.get("event_type") == "FAILED_LOGIN_ATTEMPT"])
+    honeytoken_hits = len(honeytoken_records)
+    gps_anomalies_count = len(gps_anomalies)
 
     sec_score_res = security_risk_engine.calculate_score(
         failed_logins=failed_logins,
@@ -58,25 +65,31 @@ async def get_security_status(request: Request):
     return {
         "security_risk_score": sec_score_res["security_risk_score"],
         "security_level": sec_score_res["level"],
-        "total_security_events": len(db.security_events),
+        "total_security_events": len(security_events),
         "failed_login_count": failed_logins,
         "honeytoken_hits_count": honeytoken_hits,
         "gps_anomalies_count": gps_anomalies_count,
         "active_client_request_rate": req_rate,
-        "recent_events": list(reversed(db.security_events[-10:]))
+        "recent_events": list(reversed(security_events[-10:]))
     }
 
 
 @router.get("/events")
-async def get_security_events():
-    return {"events": list(reversed(db.security_events))}
+async def get_security_events(
+    _user: Dict[str, Any] = Depends(require_role(["OPERATOR", "ADMIN"])),
+):
+    return {"events": list(reversed(db.records("security_events")))}
 
 
 @router.get("/honeytoken-hits")
-async def get_honeytoken_hits():
-    return {"honeytoken_hits": list(reversed(db.honeytoken_hits))}
+async def get_honeytoken_hits(
+    _user: Dict[str, Any] = Depends(require_role(["OPERATOR", "ADMIN"])),
+):
+    return {"honeytoken_hits": list(reversed(db.records("honeytoken_hits")))}
 
 
 @router.get("/gps-anomalies")
-async def get_gps_anomalies():
-    return {"gps_anomalies": list(reversed(db.gps_anomalies))}
+async def get_gps_anomalies(
+    _user: Dict[str, Any] = Depends(require_role(["OPERATOR", "ADMIN"])),
+):
+    return {"gps_anomalies": list(reversed(db.records("gps_anomalies")))}
