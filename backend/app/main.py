@@ -1,8 +1,9 @@
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Request
+from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect, Request
 from fastapi.middleware.cors import CORSMiddleware
 import logging
 
 from app.core.config import settings
+from app.db.session import db
 from app.emergency_engine.dispatcher import emergency_hub
 from app.routers import (
     auth,
@@ -30,10 +31,10 @@ app = FastAPI(
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=settings.CORS_ORIGINS,
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PATCH", "PUT", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "Idempotency-Key"],
 )
 
 app.include_router(auth.router)
@@ -89,7 +90,16 @@ async def serve_app():
 
 @app.get("/health")
 async def health():
-    return {"status": "healthy", "engines": "operational"}
+    try:
+        storage = db.check_connection()
+    except Exception as exc:
+        logger.exception("Backend storage health check failed.")
+        raise HTTPException(
+            status_code=503,
+            detail="Backend storage is unavailable or not initialized.",
+        ) from exc
+
+    return {"status": "healthy", "storage": storage, "engines": "operational"}
 
 
 @app.websocket("/ws/realtime")
@@ -103,4 +113,3 @@ async def websocket_realtime_endpoint(websocket: WebSocket):
         emergency_hub.disconnect(websocket)
     except Exception as e:
         emergency_hub.disconnect(websocket)
-

@@ -4,7 +4,12 @@ from datetime import datetime, timezone
 import uuid
 
 from app.models.schemas import UserRegister, UserLogin, TokenResponse, UserProfile
-from app.core.security import verify_password, get_password_hash, create_access_token, get_current_user
+from app.core.security import (
+    create_access_token,
+    get_password_hash,
+    normalize_role,
+    verify_password,
+)
 from app.security_engine.abuse_detector import abuse_detector
 from app.security_engine.device_trust import device_trust_engine
 from app.db.session import db
@@ -14,7 +19,7 @@ router = APIRouter(prefix="/auth", tags=["Authentication & MFA"])
 
 @router.post("/register", response_model=TokenResponse)
 async def register_user(payload: UserRegister, request: Request):
-    for profile in db.profiles.values():
+    for profile in db.map_values("profiles"):
         if profile["email"].lower() == payload.email.lower():
             raise HTTPException(status_code=400, detail="User with this email already exists")
 
@@ -27,12 +32,12 @@ async def register_user(payload: UserRegister, request: Request):
         "password_hash": get_password_hash(payload.password),
         "full_name": payload.full_name,
         "phone": payload.phone,
-        "role": payload.role,
+        "role": "TOURIST",
         "preferred_language": payload.preferred_language,
         "is_mfa_enabled": False,
         "created_at": datetime.now(timezone.utc)
     }
-    db.profiles[user_id] = new_user
+    db.map_set("profiles", user_id, new_user)
 
     device_trust_engine.evaluate_device(user_id, "default-device-fp", client_ip, "Primary Device")
 
@@ -61,16 +66,15 @@ async def login_user(payload: UserLogin, request: Request):
         )
 
     user_record = None
-    for profile in db.profiles.values():
+    for profile in db.map_values("profiles"):
         if profile["email"].lower() == payload.email.lower():
             user_record = profile
             break
 
     if not user_record or not verify_password(payload.password, user_record["password_hash"]):
         abuse_detector.record_failed_login(client_ip)
-        db._security_id_seq += 1
-        db.security_events.append({
-            "id": db._security_id_seq,
+        db.append("security_events", {
+            "id": db.next_id("security"),
             "user_id": user_record["id"] if user_record else None,
             "ip_address": client_ip,
             "event_type": "FAILED_LOGIN_ATTEMPT",
@@ -85,10 +89,11 @@ async def login_user(payload: UserLogin, request: Request):
     device_fp = payload.device_fingerprint or "default-device-fp"
     device_trust_engine.evaluate_device(user_record["id"], device_fp, client_ip, payload.device_name)
 
+    user_role = normalize_role(user_record.get("role"))
     token = create_access_token({
         "sub": user_record["id"],
         "email": user_record["email"],
-        "role": user_record["role"]
+        "role": user_role
     })
 
     return TokenResponse(
@@ -96,7 +101,7 @@ async def login_user(payload: UserLogin, request: Request):
         user_id=user_record["id"],
         email=user_record["email"],
         full_name=user_record["full_name"],
-        role=user_record["role"],
+        role=user_role,
         preferred_language=user_record.get("preferred_language", "en"),
         mfa_required=user_record.get("is_mfa_enabled", False)
     )

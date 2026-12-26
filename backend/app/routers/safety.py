@@ -1,7 +1,8 @@
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from typing import Dict, Any, List, Optional
 from datetime import datetime, timezone
 
+from app.core.security import ensure_owner_or_role, get_current_user
 from app.models.schemas import LocationUpdate, RiskScoreResponse, RiskZone, CheckinAction, SHAPFactor
 from app.ai_engine.features import FeatureExtractor
 from app.ai_engine.isolation_forest import anomaly_detector
@@ -19,12 +20,16 @@ router = APIRouter(prefix="/safety", tags=["AI Safety Engine"])
 
 @router.get("/risk-zones", response_model=List[RiskZone])
 async def get_risk_zones():
-    return [RiskZone(**z) for z in db.risk_zones]
+    return [RiskZone(**z) for z in db.records("risk_zones")]
 
 
 @router.post("/telemetry", response_model=RiskScoreResponse)
-async def ingest_telemetry(payload: LocationUpdate, request: Request):
-    user_id = payload.user_id or "tourist-keerthi-01"
+async def ingest_telemetry(
+    payload: LocationUpdate,
+    request: Request,
+    current_user: Dict[str, Any] = Depends(get_current_user),
+):
+    user_id = current_user["sub"]
     client_ip = request.client.host if request.client else "127.0.0.1"
     now = payload.timestamp or datetime.now(timezone.utc)
 
@@ -41,7 +46,7 @@ async def ingest_telemetry(payload: LocationUpdate, request: Request):
     inactivity_mins = 0.0
     if payload.speed < 1.0:
         stationary_count = 0
-        for pt in reversed(db.locations[user_id]):
+        for pt in reversed(db.map_get("locations", user_id, [])):
             if pt.get("speed", 0.0) < 1.0:
                 stationary_count += 1
             else:
@@ -55,7 +60,7 @@ async def ingest_telemetry(payload: LocationUpdate, request: Request):
         timestamp=now,
         inactivity_minutes=inactivity_mins,
         baseline_inactivity_minutes=adaptive_checkin_engine.get_user_baseline(user_id),
-        risk_zones=db.risk_zones
+        risk_zones=db.records("risk_zones")
     )
 
     iso_res = anomaly_detector.detect_anomaly(features["feature_vector"])
@@ -98,7 +103,7 @@ async def ingest_telemetry(payload: LocationUpdate, request: Request):
         timestamp=now
     )
 
-    db.risk_scores[user_id] = response_score.model_dump()
+    db.map_set("risk_scores", user_id, response_score.model_dump())
 
     if risk_pred["level"] in ["HIGH", "CRITICAL"]:
         await emergency_hub.broadcast({
@@ -115,9 +120,14 @@ async def ingest_telemetry(payload: LocationUpdate, request: Request):
 
 
 @router.get("/risk-score/{tourist_id}", response_model=RiskScoreResponse)
-async def get_risk_score(tourist_id: str):
-    if tourist_id in db.risk_scores:
-        return RiskScoreResponse(**db.risk_scores[tourist_id])
+async def get_risk_score(
+    tourist_id: str,
+    current_user: Dict[str, Any] = Depends(get_current_user),
+):
+    ensure_owner_or_role(current_user, tourist_id, ("OPERATOR", "ADMIN"))
+    risk_score = db.map_get("risk_scores", tourist_id)
+    if risk_score is not None:
+        return RiskScoreResponse(**risk_score)
 
     return RiskScoreResponse(
         user_id=tourist_id,
@@ -150,22 +160,26 @@ async def get_risk_score(tourist_id: str):
 
 
 @router.post("/checkin/respond")
-async def respond_checkin(payload: CheckinAction):
-    user_id = payload.user_id
+async def respond_checkin(
+    payload: CheckinAction,
+    current_user: Dict[str, Any] = Depends(get_current_user),
+):
+    user_id = current_user["sub"]
+    risk_score = db.map_get("risk_scores", user_id)
     if payload.response == "SAFE":
         adaptive_checkin_engine.update_user_baseline(user_id, 45.0)
-        if user_id in db.risk_scores:
-            db.risk_scores[user_id]["safety_risk"] = min(25.0, db.risk_scores[user_id]["safety_risk"])
-            db.risk_scores[user_id]["level"] = "SAFE"
-            db.risk_scores[user_id]["adaptive_checkin_recommended"] = False
-            db.risk_scores[user_id]["panic_ui_required"] = False
+        if risk_score is not None:
+            risk_score["safety_risk"] = min(25.0, risk_score["safety_risk"])
+            risk_score["level"] = "SAFE"
+            risk_score["adaptive_checkin_recommended"] = False
+            risk_score["panic_ui_required"] = False
+            db.map_set("risk_scores", user_id, risk_score)
         return {"status": "ok", "message": "Check-in confirmed safe. Baseline updated."}
     elif payload.response == "TIMEOUT":
-        if user_id in db.risk_scores:
-            db.risk_scores[user_id]["safety_risk"] = 88.0
-            db.risk_scores[user_id]["level"] = "CRITICAL"
-            db.risk_scores[user_id]["panic_ui_required"] = True
-        return {"status": "escalated", "message": "Check-in timed out. Elevated to CRITICAL and activated Panic UI."}
+        raise HTTPException(
+            status_code=422,
+            detail="TIMEOUT cannot be submitted by clients; only the server escalates timers.",
+        )
     else:
         return {"status": "sos_suggested", "message": "Initiating SOS sequence"}
 
@@ -173,7 +187,7 @@ async def respond_checkin(payload: CheckinAction):
 @router.get("/heatmap")
 async def get_safety_heatmap():
     heatmap_points = []
-    for zone in db.risk_zones:
+    for zone in db.records("risk_zones"):
         coords = zone.get("coordinates", [])
         if coords:
             avg_lat = sum(p[0] for p in coords) / len(coords)

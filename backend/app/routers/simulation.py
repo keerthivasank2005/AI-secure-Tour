@@ -1,11 +1,19 @@
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends, HTTPException
 from typing import Dict, Any, List
 from datetime import datetime, timezone
 
+from app.core.config import settings
+from app.core.security import require_role
 from app.emergency_engine.dispatcher import emergency_hub
 from app.db.session import db
 
 router = APIRouter(prefix="/simulation", tags=["Continuous Emergency Demo Simulation Runner"])
+
+
+def _require_dev_admin(user: Dict[str, Any] = Depends(require_role(["ADMIN"]))) -> Dict[str, Any]:
+    if settings.ENVIRONMENT != "development":
+        raise HTTPException(status_code=403, detail="Simulation endpoints are disabled outside development.")
+    return user
 
 SIMULATION_STEPS = [
     {
@@ -84,18 +92,21 @@ SIMULATION_STEPS = [
 
 
 @router.get("/steps")
-async def get_simulation_steps():
+async def get_simulation_steps(_admin: Dict[str, Any] = Depends(_require_dev_admin)):
     return {"steps": SIMULATION_STEPS}
 
 
 @router.post("/run-step/{step_number}")
-async def run_scenario_step(step_number: int):
+async def run_scenario_step(
+    step_number: int,
+    _admin: Dict[str, Any] = Depends(_require_dev_admin),
+):
     now = datetime.now(timezone.utc)
     tourist_id = "tourist-keerthi-01"
 
     if step_number == 1:
         lat, lon = 13.0600, 80.2500
-        db.risk_scores[tourist_id] = {
+        db.map_set("risk_scores", tourist_id, {
             "user_id": tourist_id,
             "safety_risk": 15.0,
             "security_risk": 5.0,
@@ -111,13 +122,13 @@ async def run_scenario_step(step_number: int):
                 {"feature_name": "base_zone_risk", "display_name": "Safe Corridor", "impact": -14.0, "description": "Stationed in 24/7 CCTV surveillance zone"}
             ],
             "timestamp": now.isoformat()
-        }
+        })
         await emergency_hub.broadcast({"type": "SIMULATION_STEP", "step": 1, "status": "SAFE"})
         return {"step": 1, "status": "executed", "result": "Tourist safe in Central Plaza"}
 
     elif step_number == 2 or step_number == 3:
         lat, lon = 13.0800, 80.2700
-        db.risk_scores[tourist_id] = {
+        db.map_set("risk_scores", tourist_id, {
             "user_id": tourist_id,
             "safety_risk": 64.0,
             "security_risk": 8.0,
@@ -134,12 +145,12 @@ async def run_scenario_step(step_number: int):
                 {"feature_name": "is_night", "display_name": "Nighttime Vulnerability", "impact": 18.2, "description": "Late evening transit window"}
             ],
             "timestamp": now.isoformat()
-        }
+        })
         await emergency_hub.broadcast({"type": "SIMULATION_STEP", "step": step_number, "status": "HIGH"})
         return {"step": step_number, "status": "executed", "result": "Tourist entered risky zone, AI elevated risk to HIGH"}
 
     elif step_number == 4 or step_number == 5:
-        db.risk_scores[tourist_id] = {
+        db.map_set("risk_scores", tourist_id, {
             "user_id": tourist_id,
             "safety_risk": 92.0,
             "security_risk": 10.0,
@@ -156,13 +167,12 @@ async def run_scenario_step(step_number: int):
                 {"feature_name": "base_zone_risk", "display_name": "Old Town Alleyways Risk", "impact": 32.5, "description": "Pedestrian alleyways with low lighting"}
             ],
             "timestamp": now.isoformat()
-        }
+        })
         await emergency_hub.broadcast({"type": "SIMULATION_STEP", "step": step_number, "status": "CRITICAL"})
         return {"step": step_number, "status": "executed", "result": "Check-in timed out. Risk escalated to CRITICAL. Panic UI triggered."}
 
     elif step_number in [6, 7, 8, 9]:
-        db._emergency_id_seq += 1
-        emg_id = db._emergency_id_seq
+        emg_id = db.next_id("emergency")
         emg_record = {
             "id": emg_id,
             "user_id": tourist_id,
@@ -184,16 +194,18 @@ async def run_scenario_step(step_number: int):
             "created_at": now,
             "updated_at": now
         }
-        db.emergencies.append(emg_record)
+        db.append("emergencies", emg_record)
         await emergency_hub.broadcast({"type": "NEW_EMERGENCY_SOS", "emergency": emg_record})
         return {"step": step_number, "status": "executed", "emergency_id": emg_id, "result": "SOS created and broadcasted to Operator Dashboard."}
 
     elif step_number == 10:
-        if db.emergencies:
-            target = db.emergencies[-1]
+        emergency_records = db.records_with_keys("emergencies")
+        if emergency_records:
+            target_key, target = emergency_records[-1]
             target["status"] = "RESPONDING"
             target["assigned_operator"] = "Rajesh Kumar (Command Center)"
             target["operator_notes"] = "Triplicane Police Patrol Alpha-4 dispatched. ETA 3 minutes."
+            db.update_record("emergencies", target_key, target)
             await emergency_hub.broadcast({
                 "type": "EMERGENCY_STATUS_UPDATED",
                 "emergency_id": target["id"],
@@ -203,10 +215,12 @@ async def run_scenario_step(step_number: int):
         return {"step": 10, "status": "no_emergency"}
 
     elif step_number == 11:
-        if db.emergencies:
-            target = db.emergencies[-1]
+        emergency_records = db.records_with_keys("emergencies")
+        if emergency_records:
+            target_key, target = emergency_records[-1]
             target["status"] = "RESOLVED"
             target["resolved_at"] = now
+            db.update_record("emergencies", target_key, target)
             await emergency_hub.broadcast({
                 "type": "EMERGENCY_STATUS_UPDATED",
                 "emergency_id": target["id"],
@@ -216,10 +230,10 @@ async def run_scenario_step(step_number: int):
         return {"step": 11, "status": "no_emergency"}
 
     elif step_number == 12:
-        db._debrief_id_seq += 1
-        db.debriefs.append({
-            "id": db._debrief_id_seq,
-            "emergency_id": db.emergencies[-1]["id"] if db.emergencies else 101,
+        emergency_records = db.records("emergencies")
+        db.append("debriefs", {
+            "id": db.next_id("debrief"),
+            "emergency_id": emergency_records[-1]["id"] if emergency_records else 101,
             "user_id": tourist_id,
             "rating": 5,
             "feedback_text": "Response was extremely rapid. AI risk prediction and Panic UI worked flawlessly.",

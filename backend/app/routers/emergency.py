@@ -1,12 +1,17 @@
-from fastapi import APIRouter, HTTPException, status, Request
-from typing import Dict, Any, List
+import logging
 from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional
 
-from app.models.schemas import SOSRequest, EmergencyResponse, EmergencyStatusUpdate, SHAPFactor
-from app.trust_engine.gps_integrity import gps_integrity_engine
-from app.trust_engine.emergency_trust import emergency_trust_engine
-from app.emergency_engine.dispatcher import emergency_hub
+from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response, status
+
+from app.core.security import ensure_owner_or_role, get_current_user, require_role
 from app.db.session import db
+from app.emergency_engine.dispatcher import emergency_hub
+from app.models.schemas import EmergencyResponse, EmergencyStatusUpdate, SHAPFactor, SOSRequest
+from app.trust_engine.emergency_trust import emergency_trust_engine
+from app.trust_engine.gps_integrity import gps_integrity_engine
+
+logger = logging.getLogger("ai_securetour.emergency")
 
 router = APIRouter(prefix="/emergency", tags=["Emergency Response & SOS"])
 
@@ -20,7 +25,7 @@ NEARBY_EMERGENCY_SERVICES = [
         "longitude": 80.2780,
         "address": "EVR Periyar Salai, Park Town, Chennai",
         "distance_approx_km": 1.2,
-        "is_trauma_center": True
+        "is_trauma_center": True,
     },
     {
         "id": 2,
@@ -31,7 +36,7 @@ NEARBY_EMERGENCY_SERVICES = [
         "longitude": 80.2730,
         "address": "Triplicane High Rd, Triplicane, Chennai",
         "distance_approx_km": 0.8,
-        "is_trauma_center": False
+        "is_trauma_center": False,
     },
     {
         "id": 3,
@@ -42,7 +47,7 @@ NEARBY_EMERGENCY_SERVICES = [
         "longitude": 80.2810,
         "address": "Kamarajar Salai, Marina Promenade, Chennai",
         "distance_approx_km": 1.5,
-        "is_trauma_center": False
+        "is_trauma_center": False,
     },
     {
         "id": 4,
@@ -53,103 +58,198 @@ NEARBY_EMERGENCY_SERVICES = [
         "longitude": 80.2670,
         "address": "Kutchery Rd, Mylapore, Chennai",
         "distance_approx_km": 2.1,
-        "is_trauma_center": False
-    }
+        "is_trauma_center": False,
+    },
 ]
 
 
-@router.post("/sos", response_model=EmergencyResponse)
-async def trigger_sos(payload: SOSRequest, request: Request):
-    user_id = payload.tourist_id
-    now = datetime.now(timezone.utc)
-    client_ip = request.client.host if request.client else "127.0.0.1"
+def _find_by_idempotency_key(user_id: str, idempotency_key: str) -> Optional[Dict[str, Any]]:
+    for record in db.records("emergencies"):
+        if record.get("user_id") == user_id and record.get("idempotency_key") == idempotency_key:
+            return record
+    return None
 
-    gps_report = gps_integrity_engine.evaluate_telemetry(
-        user_id=user_id,
-        current_lat=payload.latitude,
-        current_lon=payload.longitude,
-        reported_speed=payload.speed or 0.0
-    )
 
-    current_safety_score = 92.0
-    if user_id in db.risk_scores:
-        current_safety_score = max(80.0, db.risk_scores[user_id].get("safety_risk", 80.0))
-
-    security_risk = 10.0
-    
-    trust_eval = emergency_trust_engine.compute_emergency_trust(
-        safety_risk=current_safety_score,
-        security_risk=security_risk,
-        gps_integrity=gps_report["integrity_score"],
-        device_trust=92.0
-    )
-
-    if payload.consent:
-        db.consent_logs.append({
-            "user_id": user_id,
-            "emergency_type": payload.emergency_type,
-            "shared_data_types": ["current_location", "medical_info", "route", "device_telemetry"],
-            "consent_statement": "Tourist explicitly consented to share real-time coordinates and safety profile for SOS dispatch.",
-            "ip_address": client_ip,
-            "granted_at": now
-        })
-
-    db._emergency_id_seq += 1
-    emergency_id = db._emergency_id_seq
-    
-    shap_factors = [
-        SHAPFactor(
-            feature_name="sos_active",
-            display_name="Explicit SOS Button Trigger",
-            impact=45.0,
-            description=f"Tourist explicitly triggered {payload.emergency_type.upper()} distress beacon"
-        ),
-        SHAPFactor(
-            feature_name="gps_verified",
-            display_name="GPS Telemetry Integrity",
-            impact=25.0 if gps_report["is_valid"] else -30.0,
-            description=gps_report["recommendation"]
-        ),
-        SHAPFactor(
-            feature_name="trust_fusion",
-            display_name="Emergency Trust Engine Level",
-            impact=20.0,
-            description=trust_eval["guidance"]
+def _enrich_emergency_best_effort(
+    record_key: str,
+    emergency_record: Dict[str, Any],
+    payload: SOSRequest,
+) -> Dict[str, Any]:
+    """Post-commit, non-blocking enrichment. Failures NEVER affect SOS confirmation."""
+    try:
+        gps_report = gps_integrity_engine.evaluate_telemetry(
+            user_id=emergency_record["user_id"],
+            current_lat=payload.latitude,
+            current_lon=payload.longitude,
+            reported_speed=payload.speed or 0.0,
         )
-    ]
 
-    emergency_record = {
+        risk_score = db.map_get("risk_scores", emergency_record["user_id"])
+        current_safety_score = (
+            float(risk_score.get("safety_risk", 80.0)) if risk_score is not None else 80.0
+        )
+        security_risk = 10.0
+
+        trust_eval = emergency_trust_engine.compute_emergency_trust(
+            safety_risk=current_safety_score,
+            security_risk=security_risk,
+            gps_integrity=gps_report["integrity_score"],
+            device_trust=92.0,
+        )
+
+        shap_factors = [
+            SHAPFactor(
+                feature_name="sos_active",
+                display_name="Explicit SOS Button Trigger",
+                impact=45.0,
+                description=(
+                    f"Tourist explicitly triggered "
+                    f"{(emergency_record['emergency_type'] or 'unspecified').upper()} distress beacon"
+                ),
+            ),
+            SHAPFactor(
+                feature_name="gps_verified",
+                display_name="GPS Signal Check",
+                impact=25.0 if gps_report["is_valid"] else -30.0,
+                description=gps_report["recommendation"],
+            ),
+            SHAPFactor(
+                feature_name="trust_fusion",
+                display_name="Emergency Trust (Operator Advisory)",
+                impact=20.0,
+                description=trust_eval["guidance"],
+            ),
+        ]
+
+        emergency_record["safety_risk"] = current_safety_score
+        emergency_record["security_risk"] = security_risk
+        emergency_record["emergency_trust_score"] = trust_eval["emergency_trust_score"]
+        emergency_record["trust_level"] = trust_eval["trust_level"]
+        emergency_record["shap_factors"] = [sf.model_dump() for sf in shap_factors]
+        emergency_record["updated_at"] = datetime.now(timezone.utc)
+        db.update_record("emergencies", record_key, emergency_record)
+    except Exception:
+        # Never reject, delay, or hide an already-committed SOS.
+        logger.exception(
+            "Post-SOS enrichment failed for emergency_id=%s; keeping committed record.",
+            emergency_record.get("id"),
+        )
+    return emergency_record
+
+
+@router.post("/sos", response_model=EmergencyResponse, status_code=status.HTTP_201_CREATED)
+async def trigger_sos(
+    payload: SOSRequest,
+    request: Request,
+    response: Response,
+    idempotency_key_header: Optional[str] = Header(default=None, alias="Idempotency-Key"),
+    current_user: Dict[str, Any] = Depends(get_current_user),
+):
+    # Identity comes ONLY from the verified auth token, never from the request body.
+    user_id = current_user["sub"]
+    idem_key = (idempotency_key_header or payload.idempotency_key or "").strip() or None
+
+    # Idempotency check: duplicate retries return the existing confirmed emergency.
+    if idem_key:
+        existing = _find_by_idempotency_key(user_id, idem_key)
+        if existing is not None:
+            response.status_code = status.HTTP_200_OK
+            return EmergencyResponse(**existing)
+
+    now = datetime.now(timezone.utc)
+    emergency_id = db.next_id("emergency")
+
+    emergency_record: Dict[str, Any] = {
         "id": emergency_id,
         "user_id": user_id,
-        "tourist_name": payload.tourist_name or "Tourist Keerthi",
-        "emergency_type": payload.emergency_type,
-        "latitude": payload.latitude,
-        "longitude": payload.longitude,
+        "tourist_name": payload.tourist_name or current_user.get("email", "Tourist"),
+        "emergency_type": payload.emergency_type or "unspecified",
+        "latitude": (
+            payload.latitude
+            if payload.consent is None or payload.consent.share_exact_location
+            else round(payload.latitude, 2)
+        ),
+        "longitude": (
+            payload.longitude
+            if payload.consent is None or payload.consent.share_exact_location
+            else round(payload.longitude, 2)
+        ),
         "status": "NEW",
-        "safety_risk": current_safety_score,
-        "security_risk": security_risk,
-        "emergency_trust_score": trust_eval["emergency_trust_score"],
-        "trust_level": trust_eval["trust_level"],
-        "shap_factors": [sf.model_dump() for sf in shap_factors],
+        "safety_risk": None,
+        "security_risk": None,
+        "emergency_trust_score": None,
+        "trust_level": "PENDING",
+        "shap_factors": [],
+        "idempotency_key": idem_key,
         "assigned_operator": None,
         "operator_notes": None,
         "created_at": now,
-        "updated_at": now
+        "updated_at": now,
     }
 
-    db.emergencies.append(emergency_record)
+    # FAST PATH: commit SOS record to database FIRST, before any scoring or notifications.
+    record_key = f"item:{emergency_id}"
+    db.update_record("emergencies", record_key, emergency_record)
 
-    await emergency_hub.broadcast({
-        "type": "NEW_EMERGENCY_SOS",
-        "emergency": emergency_record
-    })
+    if payload.consent:
+        shared_data_types = [
+            data_type
+            for enabled, data_type in (
+                (payload.consent.share_exact_location, "current_location"),
+                (payload.consent.share_medical_info, "medical_info"),
+                (payload.consent.share_last_known_route, "route"),
+                (payload.consent.share_device_telemetry, "device_telemetry"),
+            )
+            if enabled
+        ]
+        db.append(
+            "consent_logs",
+            {
+                "user_id": user_id,
+                "emergency_id": emergency_id,
+                "emergency_type": emergency_record["emergency_type"],
+                "shared_data_types": shared_data_types,
+                "consent_statement": "Tourist explicitly selected the data types shared for SOS dispatch.",
+                "granted_at": now,
+            },
+        )
+
+    # Best-effort enrichment runs ONLY AFTER commit.
+    emergency_record = _enrich_emergency_best_effort(record_key, emergency_record, payload)
+
+    try:
+        await emergency_hub.broadcast(
+            {
+                "type": "NEW_EMERGENCY_SOS",
+                "emergency": {
+                    "id": emergency_record["id"],
+                    "status": emergency_record["status"],
+                    "emergency_type": emergency_record["emergency_type"],
+                    "trust_level": emergency_record["trust_level"],
+                },
+            }
+        )
+    except Exception:
+        logger.warning("Realtime broadcast failed for emergency_id=%s", emergency_id)
 
     return EmergencyResponse(**emergency_record)
 
 
+@router.get("/mine", response_model=List[EmergencyResponse])
+async def list_my_emergencies(current_user: Dict[str, Any] = Depends(get_current_user)):
+    user_id = current_user["sub"]
+    return [
+        EmergencyResponse(**e)
+        for e in reversed(db.records("emergencies"))
+        if e.get("user_id") == user_id
+    ]
+
+
 @router.get("/list", response_model=List[EmergencyResponse])
-async def list_emergencies():
-    return [EmergencyResponse(**e) for e in reversed(db.emergencies)]
+async def list_emergencies(
+    _operator: Dict[str, Any] = Depends(require_role(["OPERATOR", "ADMIN"])),
+):
+    return [EmergencyResponse(**e) for e in reversed(db.records("emergencies"))]
 
 
 @router.get("/services")
@@ -158,30 +258,43 @@ async def get_nearby_services():
 
 
 @router.get("/{emergency_id}", response_model=EmergencyResponse)
-async def get_emergency(emergency_id: int):
-    for e in db.emergencies:
+async def get_emergency(
+    emergency_id: int,
+    current_user: Dict[str, Any] = Depends(get_current_user),
+):
+    for e in db.records("emergencies"):
         if e["id"] == emergency_id:
+            ensure_owner_or_role(current_user, e["user_id"], ("OPERATOR", "ADMIN"))
             return EmergencyResponse(**e)
     raise HTTPException(status_code=404, detail="Emergency record not found")
 
 
 @router.patch("/{emergency_id}/status", response_model=EmergencyResponse)
-async def update_emergency_status(emergency_id: int, payload: EmergencyStatusUpdate):
-    for e in db.emergencies:
+async def update_emergency_status(
+    emergency_id: int,
+    payload: EmergencyStatusUpdate,
+    operator: Dict[str, Any] = Depends(require_role(["OPERATOR", "ADMIN"])),
+):
+    for record_key, e in db.records_with_keys("emergencies"):
         if e["id"] == emergency_id:
             e["status"] = payload.status
             e["updated_at"] = datetime.now(timezone.utc)
-            if payload.operator_id:
-                e["assigned_operator"] = payload.operator_id
+            e["assigned_operator"] = payload.operator_id or operator.get("sub")
             if payload.operator_notes:
                 e["operator_notes"] = payload.operator_notes
-            
-            await emergency_hub.broadcast({
-                "type": "EMERGENCY_STATUS_UPDATED",
-                "emergency_id": emergency_id,
-                "status": payload.status,
-                "operator_id": payload.operator_id,
-                "notes": payload.operator_notes
-            })
+
+            db.update_record("emergencies", record_key, e)
+
+            try:
+                await emergency_hub.broadcast(
+                    {
+                        "type": "EMERGENCY_STATUS_UPDATED",
+                        "emergency_id": emergency_id,
+                        "status": payload.status,
+                        "operator_id": e["assigned_operator"],
+                    }
+                )
+            except Exception:
+                logger.warning("Realtime status broadcast failed for emergency_id=%s", emergency_id)
             return EmergencyResponse(**e)
     raise HTTPException(status_code=404, detail="Emergency record not found")
