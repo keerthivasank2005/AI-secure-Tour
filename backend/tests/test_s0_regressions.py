@@ -99,7 +99,10 @@ def test_s0_2_client_cannot_submit_checkin_timeout():
     assert res.status_code == 422
 
 
-def test_s0_3_no_hardcoded_secrets_no_plain_fallback_no_wildcard_cors():
+def test_s0_3_no_hardcoded_secrets_no_plain_fallback_no_wildcard_cors(monkeypatch):
+    monkeypatch.delenv("JWT_SECRET", raising=False)
+    monkeypatch.delenv("HONEYTOKEN_SECRET_VALUE", raising=False)
+    monkeypatch.delenv("CORS_ORIGINS", raising=False)
     defaults = Settings(_env_file=None)
     assert defaults.JWT_SECRET == ""
     assert defaults.HONEYTOKEN_SECRET_VALUE == ""
