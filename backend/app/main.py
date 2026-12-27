@@ -3,6 +3,7 @@ from fastapi.middleware.cors import CORSMiddleware
 import logging
 
 from app.core.config import settings
+from app.core.logging_utils import PIIScrubbingFilter
 from app.db.session import db
 from app.emergency_engine.dispatcher import emergency_hub
 from app.routers import (
@@ -20,6 +21,7 @@ from app.routers import (
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("ai_securetour")
+logging.getLogger().addFilter(PIIScrubbingFilter())
 
 app = FastAPI(
     title=settings.PROJECT_NAME,

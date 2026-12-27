@@ -16,6 +16,7 @@ class Settings(BaseSettings):
     SUPABASE_URL: str = ""
     SUPABASE_PUBLISHABLE_KEY: str = ""
     SUPABASE_SECRET_KEY: str = ""
+    AUTH_MODE: Literal["supabase", "local_dev"] = "supabase"
 
     # Temporary local JWT signing until M1 switches fully to Supabase Auth JWT verification.
     # No hardcoded secret default is permitted.
