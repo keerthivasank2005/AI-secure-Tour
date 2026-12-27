@@ -10,5 +10,6 @@ if str(backend_dir) not in sys.path:
 # Keep tests isolated from the configured Supabase project.
 os.environ["STORAGE_MODE"] = "memory"
 os.environ["ENVIRONMENT"] = "development"
-# Test-only secret so unit tests can mint temporary S0 JWTs (never used in production).
+os.environ["AUTH_MODE"] = "local_dev"
+# Test-only secret so unit tests can mint temporary JWTs (never used in production).
 os.environ["JWT_SECRET"] = "test-only-s0-jwt-secret-not-for-production-use"
