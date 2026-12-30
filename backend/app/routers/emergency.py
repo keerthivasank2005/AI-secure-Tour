@@ -274,7 +274,7 @@ async def update_emergency_type(
     requested_type = payload.emergency_type.strip().lower()
     if requested_type not in ALLOWED_EMERGENCY_TYPES:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=f"Invalid emergency_type. Allowed: {sorted(ALLOWED_EMERGENCY_TYPES)}",
         )
 
