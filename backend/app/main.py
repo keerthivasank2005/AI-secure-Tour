@@ -9,6 +9,8 @@ from app.emergency_engine.dispatcher import emergency_hub
 from app.routers import (
     agent,
     auth,
+    companion_links,
+    features,
     location,
     safety,
     security,
@@ -43,6 +45,8 @@ app.add_middleware(
 
 app.include_router(agent.router)
 app.include_router(auth.router)
+app.include_router(companion_links.router)
+app.include_router(features.router)
 app.include_router(location.router)
 app.include_router(safety.router)
 app.include_router(security.router)
