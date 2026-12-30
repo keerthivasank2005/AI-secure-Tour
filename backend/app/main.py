@@ -7,6 +7,7 @@ from app.core.logging_utils import PIIScrubbingFilter
 from app.db.session import db
 from app.emergency_engine.dispatcher import emergency_hub
 from app.routers import (
+    agent,
     auth,
     location,
     safety,
@@ -40,6 +41,7 @@ app.add_middleware(
     allow_headers=["Authorization", "Content-Type", "Idempotency-Key"],
 )
 
+app.include_router(agent.router)
 app.include_router(auth.router)
 app.include_router(location.router)
 app.include_router(safety.router)
