@@ -139,6 +139,7 @@ class SOSRequest(BaseModel):
     notes: Optional[str] = None
     consent: Optional[ConsentData] = None
     idempotency_key: Optional[str] = None
+    is_demo: bool = False
 
 
 class EmergencyResponse(BaseModel):
@@ -149,6 +150,7 @@ class EmergencyResponse(BaseModel):
     latitude: float
     longitude: float
     status: str
+    is_demo: bool = False
     safety_risk: Optional[float] = None
     security_risk: Optional[float] = None
     emergency_trust_score: Optional[float] = None
@@ -159,6 +161,21 @@ class EmergencyResponse(BaseModel):
     operator_notes: Optional[str] = None
     created_at: datetime
     updated_at: datetime
+
+
+class EmergencyTypeUpdate(BaseModel):
+    emergency_type: str
+
+
+class AuditLogEntry(BaseModel):
+    id: int
+    actor_id: Optional[str] = None
+    actor_role: str
+    action: str
+    target_table: str
+    target_id: Optional[str] = None
+    reason: Optional[str] = None
+    occurred_at: datetime
 
 
 class EmergencyStatusUpdate(BaseModel):
