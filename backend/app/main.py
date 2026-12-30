@@ -8,6 +8,7 @@ from app.db.session import db
 from app.emergency_engine.dispatcher import emergency_hub
 from app.routers import (
     auth,
+    location,
     safety,
     security,
     trust,
@@ -40,6 +41,7 @@ app.add_middleware(
 )
 
 app.include_router(auth.router)
+app.include_router(location.router)
 app.include_router(safety.router)
 app.include_router(security.router)
 app.include_router(trust.router)
