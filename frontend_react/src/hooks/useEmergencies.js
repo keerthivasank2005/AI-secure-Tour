@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react'
 import { supabase } from '../lib/supabase'
+import { apiFetch } from '../lib/api'
 
 export function useEmergencies() {
   const [emergencies, setEmergencies] = useState([])
@@ -35,8 +36,10 @@ export function useEmergencies() {
     fetchEmergencies()
 
     // 2. Setup Realtime Subscription
+    // Use a unique channel name per mount to completely avoid React StrictMode conflicts
+    const channelName = `emergencies_changes_${Date.now()}_${Math.floor(Math.random() * 1000)}`
     const channel = supabase
-      .channel('public:emergencies')
+      .channel(channelName)
       .on(
         'postgres_changes',
         {
@@ -58,17 +61,24 @@ export function useEmergencies() {
     }
   }, [])
 
-  const updateEmergencyStatus = async (id, newStatus) => {
-    const { error } = await supabase
-      .from('emergencies')
-      .update({ status: newStatus })
-      .eq('id', id)
-      
-    if (error) {
-      console.error('Error updating status:', error)
+  const updateEmergencyStatus = async (id, newStatus, operatorNotes = '') => {
+    try {
+      const response = await apiFetch(`/emergency/${id}/status`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          status: newStatus,
+          ...(operatorNotes ? { operator_notes: operatorNotes } : {}),
+        }),
+      })
+      if (!response.ok) {
+        console.error('Error updating status via API:', response.status)
+        return false
+      }
+      return true
+    } catch (error) {
+      console.error('Network error updating status:', error)
       return false
     }
-    return true
   }
 
   return { emergencies, loading, updateEmergencyStatus }
