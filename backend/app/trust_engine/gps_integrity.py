@@ -34,7 +34,7 @@ class GPSIntegrityEngine:
             integrity_score -= 50.0
             anomaly_detected = "MOCK_PROVIDER"
 
-        user_loc_history = db.locations.get(user_id, [])
+        user_loc_history = db.map_get("locations", user_id, [])
         if user_loc_history:
             prev = user_loc_history[-1]
             prev_lat = prev["latitude"]
@@ -56,7 +56,7 @@ class GPSIntegrityEngine:
                 anomaly_detected = "SPEED_VIOLATION"
 
         if anomaly_detected:
-            db.gps_anomalies.append({
+            db.append("gps_anomalies", {
                 "user_id": user_id,
                 "anomaly_type": anomaly_detected,
                 "speed_calculated": round(calc_speed_kmh, 1),
@@ -67,9 +67,8 @@ class GPSIntegrityEngine:
             })
 
         if record_history:
-            if user_id not in db.locations:
-                db.locations[user_id] = []
-            db.locations[user_id].append({
+            user_history = db.map_get("locations", user_id, [])
+            user_history.append({
                 "latitude": current_lat,
                 "longitude": current_lon,
                 "speed": reported_speed,
@@ -77,6 +76,7 @@ class GPSIntegrityEngine:
                 "is_mock": is_mock,
                 "recorded_at": current_time
             })
+            db.map_set("locations", user_id, user_history)
 
         is_valid = integrity_score >= 50.0
         recommendation = "GPS Signal Verified High Integrity" if is_valid else f"GPS Trust Low ({anomaly_detected} flagged) - Verification Recommended"

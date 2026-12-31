@@ -11,12 +11,12 @@ class DeviceTrustEngine:
         client_ip: str,
         device_name: str = "Client Device"
     ) -> Dict[str, Any]:
-        known_device = db.devices.get(device_fingerprint)
+        known_device = db.map_get("devices", device_fingerprint)
         
         if known_device is None:
             is_known = False
             trust_score = 70.0
-            db.devices[device_fingerprint] = {
+            known_device = {
                 "user_id": user_id,
                 "device_fingerprint": device_fingerprint,
                 "device_name": device_name,
@@ -26,6 +26,7 @@ class DeviceTrustEngine:
                 "last_seen_ip": client_ip,
                 "last_seen_at": datetime.now(timezone.utc)
             }
+            db.map_set("devices", device_fingerprint, known_device)
         else:
             is_known = True
             trust_score = known_device.get("trust_score", 95.0)
@@ -33,6 +34,7 @@ class DeviceTrustEngine:
                 trust_score = max(50.0, trust_score - 10.0)
             known_device["last_seen_at"] = datetime.now(timezone.utc)
             known_device["last_seen_ip"] = client_ip
+            db.map_set("devices", device_fingerprint, known_device)
 
         return {
             "device_fingerprint": device_fingerprint,
