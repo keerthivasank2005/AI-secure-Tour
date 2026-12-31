@@ -32,11 +32,10 @@ class HoneytokenManager:
             "body": body,
             "triggered_at": timestamp
         }
-        db.honeytoken_hits.append(hit_record)
+        db.append("honeytoken_hits", hit_record)
 
-        db._security_id_seq += 1
         sec_event = {
-            "id": db._security_id_seq,
+            "id": db.next_id("security"),
             "user_id": None,
             "ip_address": client_ip,
             "event_type": "HONEYTOKEN_TRIGGERED",
@@ -48,7 +47,7 @@ class HoneytokenManager:
             },
             "created_at": timestamp
         }
-        db.security_events.append(sec_event)
+        db.append("security_events", sec_event)
         
         logger.critical(f"🚨 HONEYTOKEN TRIGGERED from IP {client_ip} on endpoint {endpoint}!")
 
