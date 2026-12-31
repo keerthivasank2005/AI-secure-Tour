@@ -59,7 +59,7 @@ CREATE POLICY "Users can update own non-role profile fields"
     USING (auth.uid() = id)
     WITH CHECK (
         auth.uid() = id
-        AND role = (SELECT p.role FROM public.profiles p WHERE p.id = auth.uid())
+        AND role = public.get_user_role()
     );
 
 DROP POLICY IF EXISTS "Admins can update any profile" ON public.profiles;
@@ -84,14 +84,17 @@ CREATE INDEX IF NOT EXISTS consent_records_user_idx
 
 ALTER TABLE public.consent_records ENABLE ROW LEVEL SECURITY;
 
+DROP POLICY IF EXISTS "Users read own consents" ON public.consent_records;
 CREATE POLICY "Users read own consents"
     ON public.consent_records FOR SELECT
     USING (auth.uid() = user_id);
 
+DROP POLICY IF EXISTS "Users insert own consents" ON public.consent_records;
 CREATE POLICY "Users insert own consents"
     ON public.consent_records FOR INSERT
     WITH CHECK (auth.uid() = user_id);
 
+DROP POLICY IF EXISTS "Operators read consents" ON public.consent_records;
 CREATE POLICY "Operators read consents"
     ON public.consent_records FOR SELECT
     USING (public.get_user_role() IN ('OPERATOR', 'ADMIN'));
@@ -113,6 +116,7 @@ CREATE INDEX IF NOT EXISTS devices_user_idx ON public.devices (user_id);
 
 ALTER TABLE public.devices ENABLE ROW LEVEL SECURITY;
 
+DROP POLICY IF EXISTS "Users manage own devices" ON public.devices;
 CREATE POLICY "Users manage own devices"
     ON public.devices FOR ALL
     USING (auth.uid() = user_id)
@@ -137,10 +141,12 @@ CREATE INDEX IF NOT EXISTS risk_zones_geom_gix ON public.risk_zones USING GIST (
 ALTER TABLE public.risk_zones ENABLE ROW LEVEL SECURITY;
 
 DROP POLICY IF EXISTS "Anyone can view risk zones" ON public.risk_zones;
+DROP POLICY IF EXISTS "Authenticated can view risk zones" ON public.risk_zones;
 CREATE POLICY "Authenticated can view risk zones"
     ON public.risk_zones FOR SELECT
     USING (auth.role() IN ('anon', 'authenticated', 'service_role'));
 
+DROP POLICY IF EXISTS "Admins manage risk zones" ON public.risk_zones;
 CREATE POLICY "Admins manage risk zones"
     ON public.risk_zones FOR ALL
     USING (public.get_user_role() = 'ADMIN')
@@ -167,10 +173,12 @@ CREATE INDEX IF NOT EXISTS location_history_expires_idx
 
 ALTER TABLE public.location_history ENABLE ROW LEVEL SECURITY;
 
+DROP POLICY IF EXISTS "Users read own location history" ON public.location_history;
 CREATE POLICY "Users read own location history"
     ON public.location_history FOR SELECT
     USING (auth.uid() = user_id);
 
+DROP POLICY IF EXISTS "Users insert own location history" ON public.location_history;
 CREATE POLICY "Users insert own location history"
     ON public.location_history FOR INSERT
     WITH CHECK (auth.uid() = user_id);
@@ -189,10 +197,12 @@ CREATE INDEX IF NOT EXISTS zone_events_user_idx
 
 ALTER TABLE public.zone_events ENABLE ROW LEVEL SECURITY;
 
+DROP POLICY IF EXISTS "Users read own zone events" ON public.zone_events;
 CREATE POLICY "Users read own zone events"
     ON public.zone_events FOR SELECT
     USING (auth.uid() = user_id);
 
+DROP POLICY IF EXISTS "Operators read zone events" ON public.zone_events;
 CREATE POLICY "Operators read zone events"
     ON public.zone_events FOR SELECT
     USING (public.get_user_role() IN ('OPERATOR', 'ADMIN'));
@@ -214,14 +224,17 @@ CREATE INDEX IF NOT EXISTS checkins_user_idx ON public.checkins (user_id, create
 
 ALTER TABLE public.checkins ENABLE ROW LEVEL SECURITY;
 
+DROP POLICY IF EXISTS "Users read own checkins" ON public.checkins;
 CREATE POLICY "Users read own checkins"
     ON public.checkins FOR SELECT
     USING (auth.uid() = user_id);
 
+DROP POLICY IF EXISTS "Users insert own checkins" ON public.checkins;
 CREATE POLICY "Users insert own checkins"
     ON public.checkins FOR INSERT
     WITH CHECK (auth.uid() = user_id AND status = 'PENDING');
 
+DROP POLICY IF EXISTS "Users respond safely to own checkins" ON public.checkins;
 CREATE POLICY "Users respond safely to own checkins"
     ON public.checkins FOR UPDATE
     USING (auth.uid() = user_id)
@@ -230,6 +243,7 @@ CREATE POLICY "Users respond safely to own checkins"
         AND status IN ('CONFIRMED_SAFE', 'NEED_HELP', 'CANCELLED')
     );
 
+DROP POLICY IF EXISTS "Operators read escalated checkins" ON public.checkins;
 CREATE POLICY "Operators read escalated checkins"
     ON public.checkins FOR SELECT
     USING (public.get_user_role() IN ('OPERATOR', 'ADMIN'));
@@ -312,10 +326,12 @@ CREATE INDEX IF NOT EXISTS risk_scores_user_idx ON public.risk_scores (user_id, 
 
 ALTER TABLE public.risk_scores ENABLE ROW LEVEL SECURITY;
 
+DROP POLICY IF EXISTS "Users read own risk scores" ON public.risk_scores;
 CREATE POLICY "Users read own risk scores"
     ON public.risk_scores FOR SELECT
     USING (auth.uid() = user_id);
 
+DROP POLICY IF EXISTS "Operators read risk scores" ON public.risk_scores;
 CREATE POLICY "Operators read risk scores"
     ON public.risk_scores FOR SELECT
     USING (public.get_user_role() IN ('OPERATOR', 'ADMIN'));
@@ -335,6 +351,7 @@ CREATE INDEX IF NOT EXISTS security_events_time_idx ON public.security_events (c
 
 ALTER TABLE public.security_events ENABLE ROW LEVEL SECURITY;
 
+DROP POLICY IF EXISTS "Operators and admins read security events" ON public.security_events;
 CREATE POLICY "Operators and admins read security events"
     ON public.security_events FOR SELECT
     USING (public.get_user_role() IN ('OPERATOR', 'ADMIN'));
@@ -355,6 +372,7 @@ CREATE TABLE IF NOT EXISTS public.trust_assessments (
 
 ALTER TABLE public.trust_assessments ENABLE ROW LEVEL SECURITY;
 
+DROP POLICY IF EXISTS "Operators and admins read trust assessments" ON public.trust_assessments;
 CREATE POLICY "Operators and admins read trust assessments"
     ON public.trust_assessments FOR SELECT
     USING (public.get_user_role() IN ('OPERATOR', 'ADMIN'));
@@ -375,6 +393,7 @@ CREATE INDEX IF NOT EXISTS audit_logs_time_idx ON public.audit_logs (occurred_at
 
 ALTER TABLE public.audit_logs ENABLE ROW LEVEL SECURITY;
 
+DROP POLICY IF EXISTS "Admins read audit logs" ON public.audit_logs;
 CREATE POLICY "Admins read audit logs"
     ON public.audit_logs FOR SELECT
     USING (public.get_user_role() = 'ADMIN');

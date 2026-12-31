@@ -1,6 +1,6 @@
 from pydantic import BaseModel, Field, EmailStr
 from typing import List, Optional, Dict, Any
-from datetime import datetime
+from datetime import datetime, timezone
 
 
 class UserRegister(BaseModel):
@@ -125,7 +125,7 @@ class ConsentData(BaseModel):
     share_medical_info: bool = True
     share_last_known_route: bool = True
     share_device_telemetry: bool = True
-    consent_timestamp: datetime = Field(default_factory=datetime.utcnow)
+    consent_timestamp: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
 
 class SOSRequest(BaseModel):
